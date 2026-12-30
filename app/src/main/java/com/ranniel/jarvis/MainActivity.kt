@@ -14,6 +14,7 @@ import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import android.view.Gravity
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -33,11 +34,13 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private val handler = Handler(Looper.getMainLooper())
     private var modoComandoAtivo = false
     private var tempoLimiteComando: Long = 0L
+    private var falando = false
+
+    private val variacoesJarvis = listOf("hey jarvis", "ei jarvis", "oi jarvis", "ok jarvis", "jarvis", "jarbas", "javes", "já vi", "chaves")
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // Interface minimalista criada via código
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
@@ -114,7 +117,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             override fun onEndOfSpeech() {}
 
             override fun onError(error: Int) {
-                reiniciarEscutaComAtraso(600)
+                if (!falando) reiniciarEscutaComAtraso(600)
             }
 
             override fun onResults(results: Bundle?) {
@@ -124,7 +127,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                     comandoText.text = "Você disse: \"$frase\""
                     processarFala(frase)
                 }
-                reiniciarEscutaComAtraso(800)
+                if (!falando) reiniciarEscutaComAtraso(800)
             }
 
             override fun onPartialResults(partialResults: Bundle?) {}
@@ -133,6 +136,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     }
 
     private fun iniciarEscuta() {
+        if (falando) return
         try {
             speechRecognizer.startListening(recognizerIntent)
         } catch (e: Exception) {
@@ -151,42 +155,49 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     }
 
     private fun processarFala(frase: String) {
-        val contemPalavraChave = frase.contains("jarvis")
+        val contemPalavraChave = variacoesJarvis.any { frase.contains(it) }
 
-        // Se o usuário falou só "Hey Jarvis", ativa a escuta direta por 15 segundos
         if (contemPalavraChave) {
-            val comandoLimpo = frase
-                .replace("hey jarvis", "")
-                .replace("ei jarvis", "")
-                .replace("oi jarvis", "")
-                .replace("ok jarvis", "")
-                .replace("jarvis", "")
-                .trim()
+            var comandoLimpo = frase
+            for (variacao in variacoesJarvis) {
+                comandoLimpo = comandoLimpo.replace(variacao, "")
+            }
+            comandoLimpo = comandoLimpo.trim()
 
             modoComandoAtivo = true
             tempoLimiteComando = System.currentTimeMillis() + 15_000L
 
             if (comandoLimpo.isEmpty()) {
                 falar("Pois não, senhor?")
-                return
             } else {
                 executarComando(comandoLimpo)
-                return
             }
+            return
         }
 
-        // Se já estava no modo comando ativo (dentro dos 15s), executa direto
-        if (modoComandoAtivo && System.currentTimeMillis() <= tempoLimiteComando) {
+        // Executa direto se já estiver em modo comando OU se for um comando claro
+        if ((modoComandoAtivo && System.currentTimeMillis() <= tempoLimiteComando) || ehComandoDireto(frase)) {
             tempoLimiteComando = System.currentTimeMillis() + 15_000L
             executarComando(frase)
         }
+    }
+
+    private fun ehComandoDireto(frase: String): Boolean {
+        return frase.contains("abrir ") ||
+            frase.contains("abre ") ||
+            frase.contains("abriu ") ||
+            frase.contains("lanterna") ||
+            frase.contains("alarme") ||
+            frase.contains("rolar") ||
+            frase.contains("clicar em ") ||
+            frase.contains("tocar em ")
     }
 
     private fun executarComando(comando: String) {
         val acessibilidade = JarvisAccessibilityService.instance
 
         when {
-            // --- CONTROLE DE TELA (ACESSIBILIDADE) ---
+            // --- CONTROLE DE TELA ---
             comando.contains("rolar para baixo") || comando.contains("descer") || comando.contains("rola para baixo") -> {
                 acessibilidade?.rolarParaBaixo()
             }
@@ -202,17 +213,17 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             comando.contains("notificações") -> {
                 acessibilidade?.abrirNotificacoes()
             }
-            comando.startsWith("clicar em ") || comando.startsWith("tocar em ") -> {
-                val alvo = comando.replace("clicar em ", "").replace("tocar em ", "").trim()
+            comando.contains("clicar em ") || comando.contains("tocar em ") -> {
+                val alvo = comando.substringAfter("clicar em ").substringAfter("tocar em ").trim()
                 val clicou = acessibilidade?.clicarPorTexto(alvo) ?: false
                 if (!clicou) falar("Não encontrei $alvo na tela.")
             }
 
             // --- LANTERNA ---
-            comando.contains("ligar lanterna") || comando.contains("acender lanterna") -> {
+            comando.contains("ligar lanterna") || comando.contains("acender lanterna") || comando.contains("liga a lanterna") -> {
                 controlarLanterna(true)
             }
-            comando.contains("desligar lanterna") || comando.contains("apagar lanterna") -> {
+            comando.contains("desligar lanterna") || comando.contains("apagar lanterna") || comando.contains("desliga a lanterna") -> {
                 controlarLanterna(false)
             }
 
@@ -222,8 +233,14 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             }
 
             // --- ABRIR QUALQUER APLICATIVO ---
-            comando.startsWith("abrir ") || comando.startsWith("abre ") -> {
-                val nomeApp = comando.replace("abrir ", "").replace("abre ", "").trim()
+            comando.contains("abrir ") || comando.contains("abre ") || comando.contains("abriu ") -> {
+                val nomeApp = comando
+                    .substringAfter("abrir ")
+                    .substringAfter("abre ")
+                    .substringAfter("abriu ")
+                    .removePrefix("o ")
+                    .removePrefix("a ")
+                    .trim()
                 abrirAplicativoPorNome(nomeApp)
             }
 
@@ -287,12 +304,26 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     }
 
     private fun falar(texto: String) {
-        tts.speak(texto, TextToSpeech.QUEUE_FLUSH, null, null)
+        falando = true
+        speechRecognizer.cancel()
+        val params = Bundle()
+        tts.speak(texto, TextToSpeech.QUEUE_FLUSH, params, "JARVIS_FALA")
     }
 
     override fun onInit(status: Int) {
         if (status == TextToSpeech.SUCCESS) {
             tts.language = Locale("pt", "BR")
+            tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                override fun onStart(utteranceId: String?) {}
+                override fun onDone(utteranceId: String?) {
+                    falando = false
+                    runOnUiThread { reiniciarEscutaComAtraso(400) }
+                }
+                override fun onError(utteranceId: String?) {
+                    falando = false
+                    runOnUiThread { reiniciarEscutaComAtraso(400) }
+                }
+            })
         }
     }
 
