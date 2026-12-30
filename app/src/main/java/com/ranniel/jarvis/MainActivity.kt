@@ -140,7 +140,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     }
 
     private fun perguntarAoGemini(pergunta: String) {
-        statusText.text = "Processando..."
+        statusText.text = "A processar..."
         Thread {
             try {
                 val apiKey = BuildConfig.GEMINI_API_KEY
@@ -150,11 +150,57 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 conn.setRequestProperty("Content-Type", "application/json")
                 conn.doOutput = true
 
-                val instrucao = "Você é o JARVIS, um assistente pessoal inteligente, educado e objetivo. Responda em português do Brasil de forma curta e natural para ser lida em voz alta (sem asteriscos nem formatação): $pergunta"
+                val instrucao = "És o JARVIS, um assistente pessoal inteligente, educado e objetivo. Responde em português de forma curta e natural para ser lida em voz alta (sem asteriscos nem formatação): $pergunta"
 
                 val body = JSONObject().apply {
                     put("contents", JSONArray().put(
                         JSONObject().put("parts", JSONArray().put(
                             JSONObject().put("text", instrucao)
                         ))
-                    
+                    ))
+                }
+
+                OutputStreamWriter(conn.outputStream).use { it.write(body.toString()) }
+
+                val respostaJson = conn.inputStream.bufferedReader().use { it.readText() }
+                val textoResposta = JSONObject(respostaJson)
+                    .getJSONArray("candidates")
+                    .getJSONObject(0)
+                    .getJSONObject("content")
+                    .getJSONArray("parts")
+                    .getJSONObject(0)
+                    .getString("text")
+                    .replace("*", "")
+                    .trim()
+
+                falar(textoResposta)
+            } catch (e: Exception) {
+                falar("Desculpe, senhor. Não consegui ligar-me ao servidor de inteligência artificial.")
+            }
+        }.start()
+    }
+
+    private fun abrirApp(pacote: String, nome: String) {
+        val intent = packageManager.getLaunchIntentForPackage(pacote)
+        if (intent != null) {
+            falar("Abrindo $nome.")
+            startActivity(intent)
+        } else {
+            falar("Não encontrei o $nome instalado no aparelho.")
+        }
+    }
+
+    private fun alternarLanterna(ligar: Boolean) {
+        val cameraManager = getSystemService(Context.CAMERA_SERVICE) as CameraManager
+        val cameraId = cameraManager.cameraIdList[0]
+        cameraManager.setTorchMode(cameraId, ligar)
+        lanternaLigada = ligar
+        falar(if (ligar) "Lanterna ativada." else "Lanterna desativada.")
+    }
+
+    override fun onDestroy() {
+        speechRecognizer.destroy()
+        tts.shutdown()
+        super.onDestroy()
+    }
+}
