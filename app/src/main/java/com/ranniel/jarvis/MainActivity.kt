@@ -43,7 +43,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
         statusText = TextView(this).apply {
             text = "J.A.R.V.I.S. online.\nToque no botão e diga um comando."
-            textSize = 20f
+            textSize = 18f
             setTextColor(android.graphics.Color.parseColor("#00E5FF"))
             gravity = android.view.Gravity.CENTER
             setPadding(0, 0, 0, 64)
@@ -140,17 +140,22 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     }
 
     private fun perguntarAoGemini(pergunta: String) {
-        statusText.text = "A processar..."
+        statusText.text = "Processando..."
         Thread {
             try {
-                val apiKey = BuildConfig.GEMINI_API_KEY
+                val apiKey = BuildConfig.GEMINI_API_KEY.trim()
+                if (apiKey.isEmpty()) {
+                    falar("A chave da API está vazia no aplicativo.")
+                    return@Thread
+                }
+
                 val url = URL("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=$apiKey")
                 val conn = url.openConnection() as HttpURLConnection
                 conn.requestMethod = "POST"
                 conn.setRequestProperty("Content-Type", "application/json")
                 conn.doOutput = true
 
-                val instrucao = "És o JARVIS, um assistente pessoal inteligente, educado e objetivo. Responde em português de forma curta e natural para ser lida em voz alta (sem asteriscos nem formatação): $pergunta"
+                val instrucao = "Você é o JARVIS, um assistente pessoal inteligente, educado e objetivo. Responda em português do Brasil de forma curta e natural para ser lida em voz alta (sem asteriscos nem formatação): $pergunta"
 
                 val body = JSONObject().apply {
                     put("contents", JSONArray().put(
@@ -161,6 +166,13 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 }
 
                 OutputStreamWriter(conn.outputStream).use { it.write(body.toString()) }
+
+                val code = conn.responseCode
+                if (code !in 200..299) {
+                    val erro = conn.errorStream?.bufferedReader()?.use { it.readText() } ?: "Sem detalhes"
+                    runOnUiThread { statusText.text = "Erro HTTP $code:\n$erro" }
+                    return@Thread
+                }
 
                 val respostaJson = conn.inputStream.bufferedReader().use { it.readText() }
                 val textoResposta = JSONObject(respostaJson)
@@ -175,7 +187,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
                 falar(textoResposta)
             } catch (e: Exception) {
-                falar("Desculpe, senhor. Não consegui ligar-me ao servidor de inteligência artificial.")
+                runOnUiThread { statusText.text = "Erro: ${e.message}" }
             }
         }.start()
     }
