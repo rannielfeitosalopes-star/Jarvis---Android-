@@ -25,6 +25,8 @@ jobs:
           gradle-version: '8.7'
 
       - name: Compilar APK de Debug
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: gradle assembleDebug --no-daemon
 
       - name: Disponibilizar APK para download
