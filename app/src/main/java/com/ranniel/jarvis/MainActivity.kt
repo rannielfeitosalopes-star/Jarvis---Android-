@@ -15,6 +15,11 @@ import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.OutputStreamWriter
+import java.net.HttpURLConnection
+import java.net.URL
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -29,7 +34,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // Interface minimalista criada direto no código para facilitar a compilação
         val layout = android.widget.LinearLayout(this).apply {
             orientation = android.widget.LinearLayout.VERTICAL
             gravity = android.view.Gravity.CENTER
@@ -81,8 +85,10 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     }
 
     private fun falar(texto: String) {
-        statusText.text = texto
-        tts.speak(texto, TextToSpeech.QUEUE_FLUSH, null, null)
+        runOnUiThread {
+            statusText.text = texto
+            tts.speak(texto, TextToSpeech.QUEUE_FLUSH, null, null)
+        }
     }
 
     private fun iniciarEscuta() {
@@ -99,7 +105,9 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             override fun onResults(results: Bundle?) {
                 val falas = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                 val comando = falas?.firstOrNull()?.lowercase(Locale("pt", "BR")) ?: ""
-                executarComando(comando)
+                if (comando.isNotEmpty()) {
+                    executarComando(comando)
+                }
             }
             override fun onError(error: Int) { statusText.text = "Não consegui ouvir. Tente novamente." }
             override fun onReadyForSpeech(params: Bundle?) {}
@@ -122,48 +130,31 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 val data = SimpleDateFormat("dd 'de' MMMM", Locale("pt", "BR")).format(Date())
                 falar("Hoje é $data.")
             }
-            comando.contains("whatsapp") -> {
-                abrirApp("com.whatsapp", "WhatsApp")
-            }
-            comando.contains("instagram") -> {
-                abrirApp("com.instagram.android", "Instagram")
-            }
-            comando.contains("youtube") -> {
-                abrirApp("com.google.android.youtube", "YouTube")
-            }
-            comando.contains("ligar lanterna") || comando.contains("acender lanterna") -> {
-                alternarLanterna(true)
-            }
-            comando.contains("desligar lanterna") || comando.contains("apagar lanterna") -> {
-                alternarLanterna(false)
-            }
-            else -> {
-                falar("Você disse: $comando. Ainda não tenho essa rotina programada.")
-            }
+            comando.contains("whatsapp") -> abrirApp("com.whatsapp", "WhatsApp")
+            comando.contains("instagram") -> abrirApp("com.instagram.android", "Instagram")
+            comando.contains("youtube") -> abrirApp("com.google.android.youtube", "YouTube")
+            comando.contains("ligar lanterna") || comando.contains("acender lanterna") -> alternarLanterna(true)
+            comando.contains("desligar lanterna") || comando.contains("apagar lanterna") -> alternarLanterna(false)
+            else -> perguntarAoGemini(comando)
         }
     }
 
-    private fun abrirApp(pacote: String, nome: String) {
-        val intent = packageManager.getLaunchIntentForPackage(pacote)
-        if (intent != null) {
-            falar("Abrindo $nome.")
-            startActivity(intent)
-        } else {
-            falar("Não encontrei o $nome instalado no aparelho.")
-        }
-    }
+    private fun perguntarAoGemini(pergunta: String) {
+        statusText.text = "Processando..."
+        Thread {
+            try {
+                val apiKey = BuildConfig.GEMINI_API_KEY
+                val url = URL("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=$apiKey")
+                val conn = url.openConnection() as HttpURLConnection
+                conn.requestMethod = "POST"
+                conn.setRequestProperty("Content-Type", "application/json")
+                conn.doOutput = true
 
-    private fun alternarLanterna(ligar: Boolean) {
-        val cameraManager = getSystemService(Context.CAMERA_SERVICE) as CameraManager
-        val cameraId = cameraManager.cameraIdList[0]
-        cameraManager.setTorchMode(cameraId, ligar)
-        lanternaLigada = ligar
-        falar(if (ligar) "Lanterna ativada." else "Lanterna desativada.")
-    }
+                val instrucao = "Você é o JARVIS, um assistente pessoal inteligente, educado e objetivo. Responda em português do Brasil de forma curta e natural para ser lida em voz alta (sem asteriscos nem formatação): $pergunta"
 
-    override fun onDestroy() {
-        speechRecognizer.destroy()
-        tts.shutdown()
-        super.onDestroy()
-    }
-}
+                val body = JSONObject().apply {
+                    put("contents", JSONArray().put(
+                        JSONObject().put("parts", JSONArray().put(
+                            JSONObject().put("text", instrucao)
+                        ))
+                    
