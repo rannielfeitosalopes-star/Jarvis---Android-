@@ -4,215 +4,302 @@ import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Color
 import android.hardware.camera2.CameraManager
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.provider.AlarmClock
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
-import android.widget.Button
+import android.view.Gravity
+import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
-import org.json.JSONArray
-import org.json.JSONObject
-import java.io.OutputStreamWriter
-import java.net.HttpURLConnection
-import java.net.URL
-import java.text.SimpleDateFormat
-import java.util.Date
 import java.util.Locale
 
 class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
     private lateinit var speechRecognizer: SpeechRecognizer
+    private lateinit var recognizerIntent: Intent
     private lateinit var tts: TextToSpeech
     private lateinit var statusText: TextView
-    private var lanternaLigada = false
+    private lateinit var comandoText: TextView
+
+    private val handler = Handler(Looper.getMainLooper())
+    private var modoComandoAtivo = false
+    private var tempoLimiteComando: Long = 0L
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        val layout = android.widget.LinearLayout(this).apply {
-            orientation = android.widget.LinearLayout.VERTICAL
-            gravity = android.view.Gravity.CENTER
-            setBackgroundColor(android.graphics.Color.parseColor("#0B0F19"))
+        // Interface minimalista criada via código
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setBackgroundColor(Color.parseColor("#0D1117"))
             setPadding(48, 48, 48, 48)
         }
 
         statusText = TextView(this).apply {
-            text = "J.A.R.V.I.S. online.\nToque no botão e diga um comando."
-            textSize = 18f
-            setTextColor(android.graphics.Color.parseColor("#00E5FF"))
-            gravity = android.view.Gravity.CENTER
-            setPadding(0, 0, 0, 64)
+            text = "J.A.R.V.I.S. Online\nDiga 'Hey Jarvis'..."
+            textSize = 24f
+            setTextColor(Color.parseColor("#00E5FF"))
+            gravity = Gravity.CENTER
         }
 
-        val btnOuvir = Button(this).apply {
-            text = "Falar com Jarvis"
-            setBackgroundColor(android.graphics.Color.parseColor("#00E5FF"))
-            setTextColor(android.graphics.Color.BLACK)
-            setPadding(48, 24, 48, 24)
-            setOnClickListener { iniciarEscuta() }
+        comandoText = TextView(this).apply {
+            text = "Aguardando comando..."
+            textSize = 16f
+            setTextColor(Color.parseColor("#8B949E"))
+            gravity = Gravity.CENTER
+            setPadding(0, 32, 0, 0)
         }
 
         layout.addView(statusText)
-        layout.addView(btnOuvir)
+        layout.addView(comandoText)
         setContentView(layout)
 
         tts = TextToSpeech(this, this)
-        speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this)
-        configurarReconhecimento()
-        pedirPermissoes()
+        configurarReconhecimentoDeVoz()
+        verificarPermissoes()
     }
 
-    private fun pedirPermissoes() {
-        val permissoes = arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA)
-        val pendentes = permissoes.filter {
+    private fun verificarPermissoes() {
+        val permissoes = arrayOf(
+            Manifest.permission.RECORD_AUDIO,
+            Manifest.permission.CAMERA
+        )
+        val faltando = permissoes.filter {
             ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
         }
-        if (pendentes.isNotEmpty()) {
-            ActivityCompat.requestPermissions(this, pendentes.toTypedArray(), 100)
+        if (faltando.isNotEmpty()) {
+            ActivityCompat.requestPermissions(this, faltando.toTypedArray(), 100)
+        } else {
+            iniciarEscuta()
         }
     }
 
-    override fun onInit(status: Int) {
-        if (status == TextToSpeech.SUCCESS) {
-            tts.language = Locale("pt", "BR")
-            falar("Sistemas inicializados. Como posso ajudar, senhor?")
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 100 && grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+            iniciarEscuta()
         }
     }
 
-    private fun falar(texto: String) {
-        runOnUiThread {
-            statusText.text = texto
-            tts.speak(texto, TextToSpeech.QUEUE_FLUSH, null, null)
-        }
-    }
-
-    private fun iniciarEscuta() {
-        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+    private fun configurarReconhecimentoDeVoz() {
+        speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this)
+        recognizerIntent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, "pt-BR")
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
         }
-        statusText.text = "Ouvindo..."
-        speechRecognizer.startListening(intent)
-    }
 
-    private fun configurarReconhecimento() {
         speechRecognizer.setRecognitionListener(object : RecognitionListener {
-            override fun onResults(results: Bundle?) {
-                val falas = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                val comando = falas?.firstOrNull()?.lowercase(Locale("pt", "BR")) ?: ""
-                if (comando.isNotEmpty()) {
-                    executarComando(comando)
-                }
+            override fun onReadyForSpeech(params: Bundle?) {
+                statusText.text = if (modoComandoAtivo) "Ouvindo comando..." else "J.A.R.V.I.S. em escuta..."
             }
-            override fun onError(error: Int) { statusText.text = "Não consegui ouvir. Tente novamente." }
-            override fun onReadyForSpeech(params: Bundle?) {}
+
             override fun onBeginningOfSpeech() {}
             override fun onRmsChanged(rmsdB: Float) {}
             override fun onBufferReceived(buffer: ByteArray?) {}
             override fun onEndOfSpeech() {}
+
+            override fun onError(error: Int) {
+                reiniciarEscutaComAtraso(600)
+            }
+
+            override fun onResults(results: Bundle?) {
+                val textos = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                val frase = textos?.firstOrNull()?.lowercase(Locale("pt", "BR")) ?: ""
+                if (frase.isNotEmpty()) {
+                    comandoText.text = "Você disse: \"$frase\""
+                    processarFala(frase)
+                }
+                reiniciarEscutaComAtraso(800)
+            }
+
             override fun onPartialResults(partialResults: Bundle?) {}
             override fun onEvent(eventType: Int, params: Bundle?) {}
         })
     }
 
+    private fun iniciarEscuta() {
+        try {
+            speechRecognizer.startListening(recognizerIntent)
+        } catch (e: Exception) {
+            reiniciarEscutaComAtraso(1000)
+        }
+    }
+
+    private fun reiniciarEscutaComAtraso(delayMs: Long) {
+        handler.removeCallbacksAndMessages(null)
+        handler.postDelayed({
+            if (System.currentTimeMillis() > tempoLimiteComando) {
+                modoComandoAtivo = false
+            }
+            iniciarEscuta()
+        }, delayMs)
+    }
+
+    private fun processarFala(frase: String) {
+        val contemPalavraChave = frase.contains("jarvis")
+
+        // Se o usuário falou só "Hey Jarvis", ativa a escuta direta por 15 segundos
+        if (contemPalavraChave) {
+            val comandoLimpo = frase
+                .replace("hey jarvis", "")
+                .replace("ei jarvis", "")
+                .replace("oi jarvis", "")
+                .replace("ok jarvis", "")
+                .replace("jarvis", "")
+                .trim()
+
+            modoComandoAtivo = true
+            tempoLimiteComando = System.currentTimeMillis() + 15_000L
+
+            if (comandoLimpo.isEmpty()) {
+                falar("Pois não, senhor?")
+                return
+            } else {
+                executarComando(comandoLimpo)
+                return
+            }
+        }
+
+        // Se já estava no modo comando ativo (dentro dos 15s), executa direto
+        if (modoComandoAtivo && System.currentTimeMillis() <= tempoLimiteComando) {
+            tempoLimiteComando = System.currentTimeMillis() + 15_000L
+            executarComando(frase)
+        }
+    }
+
     private fun executarComando(comando: String) {
+        val acessibilidade = JarvisAccessibilityService.instance
+
         when {
-            comando.contains("horas") || comando.contains("que hora") -> {
-                val hora = SimpleDateFormat("HH:mm", Locale("pt", "BR")).format(Date())
-                falar("Agora são $hora.")
+            // --- CONTROLE DE TELA (ACESSIBILIDADE) ---
+            comando.contains("rolar para baixo") || comando.contains("descer") || comando.contains("rola para baixo") -> {
+                acessibilidade?.rolarParaBaixo()
             }
-            comando.contains("data") || comando.contains("que dia") -> {
-                val data = SimpleDateFormat("dd 'de' MMMM", Locale("pt", "BR")).format(Date())
-                falar("Hoje é $data.")
+            comando.contains("rolar para cima") || comando.contains("subir") || comando.contains("rola para cima") -> {
+                acessibilidade?.rolarParaCima()
             }
-            comando.contains("whatsapp") -> abrirApp("com.whatsapp", "WhatsApp")
-            comando.contains("instagram") -> abrirApp("com.instagram.android", "Instagram")
-            comando.contains("youtube") -> abrirApp("com.google.android.youtube", "YouTube")
-            comando.contains("ligar lanterna") || comando.contains("acender lanterna") -> alternarLanterna(true)
-            comando.contains("desligar lanterna") || comando.contains("apagar lanterna") -> alternarLanterna(false)
-            else -> perguntarAoGemini(comando)
+            comando.contains("voltar") -> {
+                acessibilidade?.voltar()
+            }
+            comando.contains("tela inicial") || comando.contains("ir para o início") -> {
+                acessibilidade?.irParaInicio()
+            }
+            comando.contains("notificações") -> {
+                acessibilidade?.abrirNotificacoes()
+            }
+            comando.startsWith("clicar em ") || comando.startsWith("tocar em ") -> {
+                val alvo = comando.replace("clicar em ", "").replace("tocar em ", "").trim()
+                val clicou = acessibilidade?.clicarPorTexto(alvo) ?: false
+                if (!clicou) falar("Não encontrei $alvo na tela.")
+            }
+
+            // --- LANTERNA ---
+            comando.contains("ligar lanterna") || comando.contains("acender lanterna") -> {
+                controlarLanterna(true)
+            }
+            comando.contains("desligar lanterna") || comando.contains("apagar lanterna") -> {
+                controlarLanterna(false)
+            }
+
+            // --- ALARME ---
+            comando.contains("alarme") || comando.contains("despertador") -> {
+                criarAlarmePorVoz(comando)
+            }
+
+            // --- ABRIR QUALQUER APLICATIVO ---
+            comando.startsWith("abrir ") || comando.startsWith("abre ") -> {
+                val nomeApp = comando.replace("abrir ", "").replace("abre ", "").trim()
+                abrirAplicativoPorNome(nomeApp)
+            }
+
+            else -> {
+                falar("Comando não reconhecido.")
+            }
         }
     }
 
-    private fun perguntarAoGemini(pergunta: String) {
-        statusText.text = "Processando..."
-        Thread {
-            try {
-                val apiKey = BuildConfig.GEMINI_API_KEY.trim()
-                if (apiKey.isEmpty()) {
-                    falar("A chave da API está vazia no aplicativo.")
-                    return@Thread
-                }
-
-                val url = URL("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=$apiKey")
-                val conn = url.openConnection() as HttpURLConnection
-                conn.requestMethod = "POST"
-                conn.setRequestProperty("Content-Type", "application/json")
-                conn.doOutput = true
-
-                val instrucao = "Você é o JARVIS, um assistente pessoal inteligente, educado e objetivo. Responda em português do Brasil de forma curta e natural para ser lida em voz alta (sem asteriscos nem formatação): $pergunta"
-
-                val body = JSONObject().apply {
-                    put("contents", JSONArray().put(
-                        JSONObject().put("parts", JSONArray().put(
-                            JSONObject().put("text", instrucao)
-                        ))
-                    ))
-                }
-
-                OutputStreamWriter(conn.outputStream).use { it.write(body.toString()) }
-
-                val code = conn.responseCode
-                if (code !in 200..299) {
-                    val erro = conn.errorStream?.bufferedReader()?.use { it.readText() } ?: "Sem detalhes"
-                    runOnUiThread { statusText.text = "Erro HTTP $code:\n$erro" }
-                    return@Thread
-                }
-
-                val respostaJson = conn.inputStream.bufferedReader().use { it.readText() }
-                val textoResposta = JSONObject(respostaJson)
-                    .getJSONArray("candidates")
-                    .getJSONObject(0)
-                    .getJSONObject("content")
-                    .getJSONArray("parts")
-                    .getJSONObject(0)
-                    .getString("text")
-                    .replace("*", "")
-                    .trim()
-
-                falar(textoResposta)
-            } catch (e: Exception) {
-                runOnUiThread { statusText.text = "Erro: ${e.message}" }
-            }
-        }.start()
+    private fun controlarLanterna(ligar: Boolean) {
+        try {
+            val cameraManager = getSystemService(Context.CAMERA_SERVICE) as CameraManager
+            val cameraId = cameraManager.cameraIdList[0]
+            cameraManager.setTorchMode(cameraId, ligar)
+            falar(if (ligar) "Lanterna ligada." else "Lanterna desligada.")
+        } catch (e: Exception) {
+            falar("Não consegui controlar a lanterna.")
+        }
     }
 
-    private fun abrirApp(pacote: String, nome: String) {
-        val intent = packageManager.getLaunchIntentForPackage(pacote)
-        if (intent != null) {
-            falar("Abrindo $nome.")
+    private fun criarAlarmePorVoz(comando: String) {
+        val numeros = Regex("\\d+").findAll(comando).map { it.value.toInt() }.toList()
+        if (numeros.isEmpty()) {
+            falar("Informe o horário do alarme, por exemplo: alarme para 7 e 30.")
+            return
+        }
+        val hora = numeros[0].coerceIn(0, 23)
+        val minuto = if (numeros.size > 1) numeros[1].coerceIn(0, 59) else 0
+
+        val intent = Intent(AlarmClock.ACTION_SET_ALARM).apply {
+            putExtra(AlarmClock.EXTRA_HOUR, hora)
+            putExtra(AlarmClock.EXTRA_MINUTES, minuto)
+            putExtra(AlarmClock.EXTRA_MESSAGE, "Alarme Jarvis")
+            putExtra(AlarmClock.EXTRA_SKIP_UI, true)
+        }
+        try {
             startActivity(intent)
-        } else {
-            falar("Não encontrei o $nome instalado no aparelho.")
+            falar("Alarme definido para $hora horas e $minuto minutos.")
+        } catch (e: Exception) {
+            falar("Não consegui definir o alarme.")
         }
     }
 
-    private fun alternarLanterna(ligar: Boolean) {
-        val cameraManager = getSystemService(Context.CAMERA_SERVICE) as CameraManager
-        val cameraId = cameraManager.cameraIdList[0]
-        cameraManager.setTorchMode(cameraId, ligar)
-        lanternaLigada = ligar
-        falar(if (ligar) "Lanterna ativada." else "Lanterna desativada.")
+    private fun abrirAplicativoPorNome(nomeDesejado: String) {
+        val pm = packageManager
+        val apps = pm.getInstalledApplications(PackageManager.GET_META_DATA)
+
+        for (app in apps) {
+            val nomeApp = pm.getApplicationLabel(app).toString().lowercase(Locale("pt", "BR"))
+            if (nomeApp.contains(nomeDesejado)) {
+                val launchIntent = pm.getLaunchIntentForPackage(app.packageName)
+                if (launchIntent != null) {
+                    launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    startActivity(launchIntent)
+                    falar("Abrindo $nomeApp.")
+                    return
+                }
+            }
+        }
+        falar("Não encontrei o aplicativo $nomeDesejado.")
+    }
+
+    private fun falar(texto: String) {
+        tts.speak(texto, TextToSpeech.QUEUE_FLUSH, null, null)
+    }
+
+    override fun onInit(status: Int) {
+        if (status == TextToSpeech.SUCCESS) {
+            tts.language = Locale("pt", "BR")
+        }
     }
 
     override fun onDestroy() {
+        super.onDestroy()
+        handler.removeCallbacksAndMessages(null)
         speechRecognizer.destroy()
         tts.shutdown()
-        super.onDestroy()
     }
 }
